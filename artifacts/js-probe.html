@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Issue Artifact JS Probe</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; color: #1f2328; }
+  h1 { font-size: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border: 1px solid #d0d7de; padding: 4px 8px; text-align: left; vertical-align: top; }
+  .ok { color: #1a7f37; font-weight: 600; }
+  .ng { color: #cf222e; font-weight: 600; }
+  .pending { color: #9a6700; }
+  #noscript-banner { background: #ffebe9; padding: 8px; border: 1px solid #cf222e; }
+  #js-banner { display: none; background: #dafbe1; padding: 8px; border: 1px solid #1a7f37; }
+  button { margin: 8px 0; }
+  canvas { border: 1px solid #d0d7de; }
+</style>
+</head>
+<body>
+<h1>Issue Artifact JavaScript Probe</h1>
+<div id="noscript-banner">❌ JavaScript は実行されていません（この表示が残っている場合）</div>
+<div id="js-banner">✅ インライン JavaScript が実行されました</div>
+
+<p>
+  <button id="click-btn">クリックイベントのテスト</button>
+  <span id="click-result">未クリック</span>
+</p>
+<p><canvas id="cv" width="200" height="40"></canvas> <span id="anim">アニメーション: 停止</span></p>
+
+<table>
+  <thead><tr><th>項目</th><th>結果</th><th>詳細</th></tr></thead>
+  <tbody id="results"></tbody>
+</table>
+
+<h2 style="font-size:15px">CSP 違反ログ</h2>
+<pre id="csp-log">(なし)</pre>
+
+<script>
+(function () {
+  document.getElementById('noscript-banner').style.display = 'none';
+  document.getElementById('js-banner').style.display = 'block';
+
+  const tbody = document.getElementById('results');
+  const rows = {};
+  function set(key, state, detail) {
+    let tr = rows[key];
+    if (!tr) {
+      tr = document.createElement('tr');
+      tr.innerHTML = '<td></td><td></td><td></td>';
+      tr.children[0].textContent = key;
+      tbody.appendChild(tr);
+      rows[key] = tr;
+    }
+    const cls = state === true ? 'ok' : state === false ? 'ng' : 'pending';
+    const label = state === true ? 'OK' : state === false ? 'NG' : '...';
+    tr.children[1].className = cls;
+    tr.children[1].textContent = label;
+    tr.children[2].textContent = detail == null ? '' : String(detail);
+  }
+  function tryRun(key, fn) {
+    try { const r = fn(); set(key, true, r); }
+    catch (e) { set(key, false, e && (e.name + ': ' + e.message)); }
+  }
+
+  // CSP violations
+  const cspLog = [];
+  document.addEventListener('securitypolicyviolation', (e) => {
+    cspLog.push(`${e.violatedDirective} blocked=${e.blockedURI} policy=${e.originalPolicy}`);
+    document.getElementById('csp-log').textContent = cspLog.join('\n');
+  });
+
+  // Environment
+  tryRun('inline script', () => 'executed');
+  tryRun('userAgent', () => navigator.userAgent);
+  tryRun('location.href', () => location.href);
+  tryRun('origin', () => self.origin + (self.origin === 'null' ? ' (opaque origin → sandbox 未指定 allow-same-origin)' : ''));
+  tryRun('in iframe', () => (window.top !== window.self) ? 'yes' : 'no');
+  tryRun('access window.top.location', () => window.top.location.href);
+  tryRun('document.referrer', () => document.referrer || '(empty)');
+  tryRun('frameElement sandbox attr', () => {
+    const fe = window.frameElement;
+    return fe ? (fe.getAttribute('sandbox') || '(none)') : '(frameElement null / cross-origin)';
+  });
+  tryRun('CSP meta / policy (via violation test below)', () => 'see CSP log');
+
+  // DOM / events
+  document.getElementById('click-btn').addEventListener('click', () => {
+    document.getElementById('click-result').textContent = 'クリックされました ' + new Date().toLocaleTimeString();
+  });
+  set('addEventListener(click)', true, 'ボタンを押して確認');
+
+  // Timers + canvas
+  tryRun('canvas 2d', () => {
+    const ctx = document.getElementById('cv').getContext('2d');
+    let x = 0;
+    const start = performance.now();
+    function frame(t) {
+      ctx.clearRect(0, 0, 200, 40);
+      ctx.fillStyle = '#0969da';
+      ctx.fillRect(x, 10, 20, 20);
+      x = (x + 2) % 180;
+      document.getElementById('anim').textContent = 'アニメーション: ' + Math.round((t - start) / 1000) + 's';
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    return 'drawing';
+  });
+  set('setTimeout', null, 'waiting');
+  setTimeout(() => set('setTimeout', true, 'fired after 500ms'), 500);
+
+  // eval / Function
+  tryRun('eval()', () => eval('1 + 1'));
+  tryRun('new Function()', () => new Function('return 2 + 2')());
+
+  // Storage
+  tryRun('localStorage', () => { localStorage.setItem('probe', '1'); return localStorage.getItem('probe'); });
+  tryRun('sessionStorage', () => { sessionStorage.setItem('probe', '1'); return sessionStorage.getItem('probe'); });
+  tryRun('document.cookie', () => { document.cookie = 'probe=1'; return document.cookie || '(empty)'; });
+  tryRun('indexedDB.open', () => { indexedDB.open('probe'); return 'called'; });
+
+  // Dialogs (non-blocking check: only report existence)
+  tryRun('typeof alert', () => typeof window.alert);
+  document.getElementById('click-btn').insertAdjacentHTML('afterend',
+    ' <button id="alert-btn">alert() を試す</button> <button id="popup-btn">window.open を試す</button> <span id="dialog-result"></span>');
+  document.getElementById('alert-btn').addEventListener('click', () => {
+    try { alert('alert works'); document.getElementById('dialog-result').textContent = 'alert 呼び出し完了（表示されたか目視確認）'; }
+    catch (e) { document.getElementById('dialog-result').textContent = 'alert error: ' + e.message; }
+  });
+  document.getElementById('popup-btn').addEventListener('click', () => {
+    const w = window.open('https://example.com', '_blank');
+    document.getElementById('dialog-result').textContent = 'window.open → ' + (w ? 'window object' : 'null (blocked)');
+  });
+
+  // External script
+  set('external <script src> (CDN)', null, 'loading');
+  const s = document.createElement('script');
+  s.src = 'https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js';
+  s.onload = () => set('external <script src> (CDN)', typeof dayjs === 'function', 'dayjs: ' + (typeof dayjs === 'function' ? dayjs().format() : 'undefined'));
+  s.onerror = () => set('external <script src> (CDN)', false, 'onerror (blocked or network error)');
+  document.head.appendChild(s);
+
+  // fetch
+  set('fetch (external, CORS)', null, 'loading');
+  fetch('https://api.github.com/zen')
+    .then(r => r.text())
+    .then(t => set('fetch (external, CORS)', true, t))
+    .catch(e => set('fetch (external, CORS)', false, e.name + ': ' + e.message));
+
+  // external image
+  set('external <img>', null, 'loading');
+  const img = new Image();
+  img.onload = () => set('external <img>', true, img.naturalWidth + 'x' + img.naturalHeight);
+  img.onerror = () => set('external <img>', false, 'onerror');
+  img.src = 'https://github.githubassets.com/favicons/favicon.png?' + Date.now();
+
+  // Worker via blob
+  tryRun('Web Worker (blob URL)', () => {
+    const blob = new Blob(['postMessage(21*2)'], { type: 'text/javascript' });
+    const w = new Worker(URL.createObjectURL(blob));
+    set('Web Worker result', null, 'waiting');
+    w.onmessage = (e) => set('Web Worker result', true, e.data);
+    w.onerror = (e) => set('Web Worker result', false, e.message);
+    return 'created';
+  });
+
+  // postMessage to parent
+  tryRun('postMessage to parent', () => { window.parent.postMessage({ probe: 'issue-artifact' }, '*'); return 'sent'; });
+
+  // Clipboard
+  tryRun('navigator.clipboard', () => navigator.clipboard ? 'available' : 'undefined');
+})();
+</script>
+</body>
+</html>
